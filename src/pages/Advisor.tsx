@@ -2,32 +2,65 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useSettings } from '../contexts/SettingsContext';
-import { GoogleGenAI } from '@google/genai';
-import { Send, Bot, User, Lock, Sparkles, AlertCircle, Save, History, X, Plus, MessageSquare, Trash2, Share2, Printer, FileText, Search, Edit3, RefreshCw } from 'lucide-react';
+import { Send, Bot, User, Lock, Sparkles, AlertCircle, Save, History, X, Plus, MessageSquare, Trash2, Share2, Printer, FileText, Search, Edit3, RefreshCw, BarChart3, PieChart, TrendingUp, ShieldCheck } from 'lucide-react';
 import { cn } from '../lib/utils';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { marked } from 'marked';
 import { collection, addDoc, getDocs, query, where, serverTimestamp, orderBy, deleteDoc, doc, updateDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import PremiumModal from '../components/PremiumModal';
+import AdvisorVisuals, { formatVisualValue } from '../components/AdvisorVisuals';
+import { AdvisorMessage, AdvisorVisualData } from '../types/advisor';
 
 interface SavedSession {
   id: string;
   name: string;
   createdAt: any;
   updatedAt?: any;
-  messages: { role: 'user' | 'model', text: string }[];
+  messages: AdvisorMessage[];
   sharedWithEmail?: string;
+}
+
+const STARTER_PROMPTS = [
+  {
+    title: 'Net Worth & Asset Allocation',
+    prompt: 'Analyze my complete net worth, break down my assets vs. liabilities by category, and show where my wealth is concentrated.',
+    icon: PieChart,
+    accent: 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100/80',
+  },
+  {
+    title: '10-Year Wealth & Debt Projection',
+    prompt: 'Model a 10-year projection of my net worth and debt payoff under Conservative, Moderate, and Growth scenarios.',
+    icon: TrendingUp,
+    accent: 'text-indigo-700 bg-indigo-50 border-indigo-200 hover:bg-indigo-100/80',
+  },
+  {
+    title: 'Stock Portfolio & Gain/Loss Review',
+    prompt: 'Review my stock holdings, compare invested amounts vs. current values, and highlight top performers and concentration risks.',
+    icon: BarChart3,
+    accent: 'text-sky-700 bg-sky-50 border-sky-200 hover:bg-sky-100/80',
+  },
+  {
+    title: 'Estate & Family Liquidity Scenario',
+    prompt: 'What happens to my family financially if I pass away? Compare liquid assets and insurance coverage against total debts and obligations.',
+    icon: ShieldCheck,
+    accent: 'text-violet-700 bg-violet-50 border-violet-200 hover:bg-violet-100/80',
+  },
+];
+
+function sanitizeForFirestore<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value));
 }
 
 export default function Advisor() {
   const { user } = useAuth();
   const { records } = useData();
   const { settings } = useSettings();
-  const [messages, setMessages] = useState<{ role: 'user' | 'model', text: string }[]>([
+  const [messages, setMessages] = useState<AdvisorMessage[]>([
     {
       role: 'model',
-      text: "Hello! I'm your AI Family Financial Advisor. I can answer questions about your financial data, estate planning, and help you model different scenarios. How can I assist you today?"
+      text: "Hello! I'm your AI Family Financial Advisor. Ask me anything about your assets, debts, stocks, insurance, or estate planning scenarios—I'll accompany every analysis with interactive, colorful graphs and structured financial tables tailored to your records."
     }
   ]);
   const [input, setInput] = useState('');
@@ -144,7 +177,7 @@ export default function Advisor() {
       const docRef = await addDoc(collection(db, 'advisor_sessions'), {
         userId: user.uid,
         name: sessionName.trim(),
-        messages: messages,
+        messages: sanitizeForFirestore(messages),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
@@ -290,7 +323,7 @@ export default function Advisor() {
     setMessages([
       {
         role: 'model',
-        text: "Hello! I'm your AI Family Financial Advisor. I can answer questions about your financial data, estate planning, and help you model different scenarios. How can I assist you today?"
+        text: "Hello! I'm your AI Family Financial Advisor. Ask me anything about your assets, debts, stocks, insurance, or estate planning scenarios—I'll accompany every analysis with interactive, colorful graphs and structured financial tables tailored to your records."
       }
     ]);
     setCurrentSessionId(null);
@@ -327,8 +360,9 @@ export default function Advisor() {
     );
   }
 
-  const handleSend = async () => {
-    if (!input.trim() || isLoading) return;
+  const handleSend = async (overridePrompt?: string) => {
+    const textToSend = (overridePrompt ?? input).trim();
+    if (!textToSend || isLoading) return;
 
     if (user?.isDemo) {
       const userMessageCount = messages.filter(m => m.role === 'user').length;
@@ -338,52 +372,37 @@ export default function Advisor() {
       }
     }
 
-    const userMessage = input.trim();
-    setInput('');
-    const newMessages: { role: 'user' | 'model', text: string }[] = [...messages, { role: 'user', text: userMessage }];
+    if (!overridePrompt) {
+      setInput('');
+    }
+    const newMessages: AdvisorMessage[] = [...messages, { role: 'user', text: textToSend }];
     setMessages(newMessages);
     setIsLoading(true);
     setError(null);
 
     try {
-      // Format the user's financial data to provide context
-      const contextData = JSON.stringify(records, null, 2);
-      
-      const systemInstruction = `You are an expert Family Financial Planner and Estate Planning Advisor. 
-You are helping a user understand their financial situation and plan for the future.
-Here is the user's current financial data in JSON format:
-${contextData}
-
-Use this data to answer their questions accurately. If they ask about scenarios (e.g., "What happens if I pass away?"), use their specific assets, debts, insurance, and trusts to provide a personalized answer.
-Do not give formal legal or tax advice, but provide educational guidance based on standard financial planning principles. Be empathetic, professional, and clear.`;
-
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      
-      // We build the full chat history including all previous messages from this session
-      const contents = messages.map(m => ({
-        role: m.role,
-        parts: [{ text: m.text }]
-      }));
-      
-      // Add the new user message
-      contents.push({
-        role: 'user',
-        parts: [{ text: userMessage }]
+      const apiResponse = await fetch('/api/advisor/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: messages.map(m => ({ role: m.role, text: m.text })),
+          userMessage: textToSend,
+          records,
+        }),
       });
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3-flash-preview',
-        contents: contents,
-        config: {
-          systemInstruction: systemInstruction,
-        }
-      });
+      const payload = await apiResponse.json().catch(() => ({}));
+      if (!apiResponse.ok) {
+        throw new Error(payload?.error || 'Failed to generate advisor response.');
+      }
 
-      if (response.text) {
-        const fullUpdatedMessages: { role: 'user' | 'model', text: string }[] = [
-          ...newMessages,
-          { role: 'model', text: response.text }
-        ];
+      if (payload?.text) {
+        const aiMessage: AdvisorMessage = {
+          role: 'model',
+          text: payload.text,
+          ...(payload.visualData ? { visualData: payload.visualData as AdvisorVisualData } : {}),
+        };
+        const fullUpdatedMessages: AdvisorMessage[] = [...newMessages, aiMessage];
         setMessages(fullUpdatedMessages);
 
         // If currently in an active saved session, automatically update the session in Firestore
@@ -391,7 +410,7 @@ Do not give formal legal or tax advice, but provide educational guidance based o
           setIsAutoSaving(true);
           try {
             await updateDoc(doc(db, 'advisor_sessions', currentSessionId), {
-              messages: fullUpdatedMessages,
+              messages: sanitizeForFirestore(fullUpdatedMessages),
               updatedAt: serverTimestamp()
             });
 
@@ -410,9 +429,9 @@ Do not give formal legal or tax advice, but provide educational guidance based o
       } else {
         throw new Error("No response received from the AI.");
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error generating AI response:", err);
-      setError("Sorry, I encountered an error while processing your request. Please try again.");
+      setError(err?.message || "Sorry, I encountered an error while processing your request. Please try again.");
     } finally {
       setIsLoading(false);
     }
@@ -425,19 +444,30 @@ Do not give formal legal or tax advice, but provide educational guidance based o
   const logoUrl = settings.logoUrl || "/Copilot_NextSteps(EPS).jpg";
 
   const handleExportWord = async () => {
-    const sessionName = activeSession?.name || 'Financial_Advisor_Session';
+    const exportName = activeSession?.name || 'Financial_Advisor_Session';
     
     let htmlContent = `
       <html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
       <head>
         <meta charset='utf-8'>
-        <title>${sessionName}</title>
+        <title>${exportName}</title>
         <style>
-          body { font-family: Arial, sans-serif; }
-          .message { margin-bottom: 20px; }
+          body { font-family: Arial, sans-serif; color: #1e293b; }
+          .message { margin-bottom: 24px; }
           .user { color: #4f46e5; font-weight: bold; }
           .ai { color: #0f172a; font-weight: bold; }
-          .content { margin-top: 5px; }
+          .content { margin-top: 6px; }
+          table.fin-table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 13px; }
+          table.fin-table th { background-color: #4f46e5; color: #ffffff; padding: 8px 10px; border: 1px solid #cbd5e1; }
+          table.fin-table td { padding: 7px 10px; border: 1px solid #e2e8f0; }
+          .row-total td { background-color: #f1f5f9; font-weight: bold; }
+          .row-positive td { background-color: #ecfdf5; color: #065f46; }
+          .row-warning td { background-color: #fffbeb; color: #92400e; }
+          .row-negative td { background-color: #fff1f2; color: #9f1239; }
+          .metrics-table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+          .metrics-table td { border: 1px solid #cbd5e1; padding: 10px; background: #f8fafc; }
+          .metric-label { font-size: 11px; color: #64748b; }
+          .metric-val { font-size: 16px; font-weight: bold; color: #312e81; }
         </style>
       </head>
       <body>
@@ -448,7 +478,7 @@ Do not give formal legal or tax advice, but provide educational guidance based o
     }
 
     htmlContent += `
-      <h1>AI Advisor Session: ${sessionName}</h1>
+      <h1>AI Advisor Session: ${exportName}</h1>
       <p>Generated for ${user?.displayName} on ${new Date().toLocaleDateString()}</p>
       <hr />
     `;
@@ -458,10 +488,70 @@ Do not give formal legal or tax advice, but provide educational guidance based o
       const roleClass = msg.role === 'user' ? 'user' : 'ai';
       const parsedText = await marked.parse(msg.text);
       
+      let visualsHtml = '';
+      if (msg.visualData) {
+        const vd = msg.visualData;
+        if (vd.summaryHeadline) {
+          visualsHtml += `<h3>${vd.summaryHeadline}</h3>`;
+        }
+        if (vd.metrics && vd.metrics.length > 0) {
+          visualsHtml += `<table class="metrics-table"><tr>`;
+          for (const m of vd.metrics) {
+            visualsHtml += `<td><div class="metric-label">${m.label}</div><div class="metric-val">${m.value}</div>${m.subtext ? `<div class="metric-label">${m.subtext}</div>` : ''}</td>`;
+          }
+          visualsHtml += `</tr></table>`;
+        }
+        if (vd.charts && vd.charts.length > 0) {
+          for (const chart of vd.charts) {
+            const series = chart.series?.length ? chart.series : [{ dataKey: 'value' as const, label: 'Value' }];
+            visualsHtml += `<h4>Chart Data: ${chart.title}</h4>`;
+            visualsHtml += `<table class="fin-table"><thead><tr><th align="left">Category</th>`;
+            for (const s of series) {
+              visualsHtml += `<th align="right">${s.label}</th>`;
+            }
+            visualsHtml += `</tr></thead><tbody>`;
+            for (const pt of chart.data || []) {
+              visualsHtml += `<tr><td>${pt.name}</td>`;
+              for (const s of series) {
+                const rawVal = Number((pt as any)[s.dataKey] ?? pt.value ?? 0);
+                visualsHtml += `<td align="right">${formatVisualValue(rawVal, chart.valueFormat)}</td>`;
+              }
+              visualsHtml += `</tr>`;
+            }
+            visualsHtml += `</tbody></table>`;
+            if (chart.insight) {
+              visualsHtml += `<p><em>Key Insight: ${chart.insight}</em></p>`;
+            }
+          }
+        }
+        if (vd.tables && vd.tables.length > 0) {
+          for (const tbl of vd.tables) {
+            visualsHtml += `<h4>${tbl.title}</h4>`;
+            visualsHtml += `<table class="fin-table"><thead><tr>`;
+            for (const col of tbl.columns) {
+              visualsHtml += `<th align="${col.align || 'left'}">${col.label}</th>`;
+            }
+            visualsHtml += `</tr></thead><tbody>`;
+            for (const row of tbl.rows) {
+              const rowCls = row.highlight && row.highlight !== 'none' ? `row-${row.highlight}` : '';
+              visualsHtml += `<tr class="${rowCls}">`;
+              tbl.columns.forEach((col, cIdx) => {
+                visualsHtml += `<td align="${col.align || 'left'}">${row.cells?.[cIdx] ?? '—'}</td>`;
+              });
+              visualsHtml += `</tr>`;
+            }
+            visualsHtml += `</tbody></table>`;
+            if (tbl.footnote) {
+              visualsHtml += `<p style="font-size:11px;color:#64748b;">${tbl.footnote}</p>`;
+            }
+          }
+        }
+      }
+
       htmlContent += `
         <div class="message">
           <div class="${roleClass}">${roleName}:</div>
-          <div class="content">${parsedText}</div>
+          <div class="content">${parsedText}${visualsHtml}</div>
         </div>
       `;
     }
@@ -475,7 +565,7 @@ Do not give formal legal or tax advice, but provide educational guidance based o
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${sessionName.replace(/\s+/g, '_')}_Session.doc`;
+    link.download = `${exportName.replace(/\s+/g, '_')}_Session.doc`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -483,7 +573,7 @@ Do not give formal legal or tax advice, but provide educational guidance based o
   };
 
   return (
-    <div className="max-w-6xl mx-auto h-[calc(100vh-8rem)] flex gap-6 print:h-auto print:block">
+    <div className="max-w-7xl mx-auto h-[calc(100vh-8rem)] flex gap-6 print:h-auto print:block">
       {/* Sidebar for Saved Sessions */}
       <div className={cn(
         "bg-white rounded-2xl shadow-sm border border-slate-200 flex flex-col transition-all duration-300 overflow-hidden print:hidden",
@@ -762,38 +852,86 @@ Do not give formal legal or tax advice, but provide educational guidance based o
               </div>
 
               <div className={cn(
-                "max-w-[80%] rounded-2xl px-5 py-3 print:max-w-none print:p-0 print:rounded-none print:border-none print:bg-transparent print:text-slate-900 print:shadow-none",
+                "rounded-2xl px-5 py-4 print:max-w-none print:p-0 print:rounded-none print:border-none print:bg-transparent print:text-slate-900 print:shadow-none",
                 msg.role === 'user' 
-                  ? cn("bg-indigo-600 text-white rounded-tr-none", isBubbleMatched ? "bg-indigo-700 ring-2 ring-amber-300" : "") 
-                  : cn("bg-white border border-slate-200 text-slate-800 rounded-tl-none shadow-sm", isBubbleMatched ? "bg-amber-50/30 border-amber-300" : "")
+                  ? cn("max-w-[80%] bg-indigo-600 text-white rounded-tr-none", isBubbleMatched ? "bg-indigo-700 ring-2 ring-amber-300" : "") 
+                  : cn(
+                      msg.visualData ? "w-full max-w-[94%]" : "max-w-[85%]",
+                      "bg-white border border-slate-200 text-slate-800 rounded-tl-none shadow-xs",
+                      isBubbleMatched ? "bg-amber-50/30 border-amber-300" : ""
+                    )
               )}>
                 {msg.role === 'user' ? (
                   <p className="whitespace-pre-wrap">{highlightMatchedText(msg.text, searchQuery)}</p>
                 ) : (
-                  <div className="prose prose-sm max-w-none prose-p:leading-relaxed prose-a:text-indigo-600 print:prose-slate print:prose-a:text-slate-900">
-                    <ReactMarkdown>{msg.text}</ReactMarkdown>
-                  </div>
+                  <>
+                    <div className="prose prose-sm max-w-none prose-p:leading-relaxed prose-headings:text-slate-900 prose-a:text-indigo-600 prose-table:text-xs prose-th:bg-slate-50 prose-th:px-3 prose-th:py-2 prose-td:px-3 prose-td:py-2 print:prose-slate print:prose-a:text-slate-900">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
+                    </div>
+                    {msg.visualData && (
+                      <AdvisorVisuals visualData={msg.visualData} messageIndex={idx} />
+                    )}
+                  </>
                 )}
               </div>
             </div>
           );
         })}
+
+        {/* Quick Visual Prompt Suggestions when starting a new conversation */}
+        {messages.length === 1 && !isLoading && (
+          <div className="pl-12 pr-2 print:hidden">
+            <p className="text-xs font-medium text-slate-500 mb-2.5">
+              Try a visual financial breakdown powered by your records
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-w-4xl">
+              {STARTER_PROMPTS.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.title}
+                    type="button"
+                    onClick={() => handleSend(item.prompt)}
+                    className={cn(
+                      "text-left p-3.5 rounded-xl border transition-colors flex items-start gap-3 cursor-pointer",
+                      item.accent
+                    )}
+                  >
+                    <Icon className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold leading-snug">{item.title}</p>
+                      <p className="text-xs opacity-80 mt-0.5 line-clamp-2">{item.prompt}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {isLoading && (
-          <div className="flex gap-4">
+          <div className="flex gap-4 p-2">
             <div className="w-8 h-8 bg-indigo-100 text-indigo-600 rounded-full flex items-center justify-center flex-shrink-0">
               <Bot className="w-5 h-5" />
             </div>
-            <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-none px-5 py-4 shadow-sm flex items-center gap-2">
-              <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
-              <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
-              <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
+            <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-none px-5 py-4 shadow-xs w-full max-w-xl space-y-3">
+              <div className="flex items-center gap-2.5 text-sm font-medium text-slate-700">
+                <RefreshCw className="w-4 h-4 text-indigo-600 animate-spin" />
+                <span>Analyzing your financial records and generating charts &amp; tables...</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="h-12 rounded-lg bg-slate-100 animate-pulse" />
+                <div className="h-12 rounded-lg bg-slate-100 animate-pulse" />
+                <div className="h-12 rounded-lg bg-slate-100 animate-pulse" />
+              </div>
+              <div className="h-28 rounded-xl bg-slate-100 animate-pulse" />
             </div>
           </div>
         )}
         {error && (
-          <div className="flex items-center gap-2 text-red-600 bg-red-50 p-3 rounded-lg text-sm">
-            <AlertCircle className="w-5 h-5" />
-            {error}
+          <div className="flex items-center gap-2 text-red-600 bg-red-50 border border-red-200 p-3 rounded-lg text-sm">
+            <AlertCircle className="w-5 h-5 shrink-0" />
+            <span>{error}</span>
           </div>
         )}
         <div ref={messagesEndRef} />
@@ -813,15 +951,15 @@ Do not give formal legal or tax advice, but provide educational guidance based o
                 }
               }}
               rows={3}
-              placeholder={activeSession ? `Ask a follow-up question in "${activeSession.name}"... (Shift + Enter for new line)` : "Ask about your financial data or estate planning scenarios... (Shift + Enter for new line)"}
+              placeholder={activeSession ? `Ask a follow-up question in "${activeSession.name}"... (Shift + Enter for new line)` : "Ask about your financial data, projections, or estate scenarios... (Shift + Enter for new line)"}
               className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 focus:bg-white transition-all resize-y min-h-[72px] max-h-48 overflow-y-auto custom-scrollbar text-sm sm:text-base leading-relaxed"
               disabled={isLoading}
             />
           </div>
           <button
-            onClick={handleSend}
+            onClick={() => handleSend()}
             disabled={!input.trim() || isLoading}
-            className="px-5 py-3.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center shadow-sm shrink-0 mb-1"
+            className="px-5 py-3.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center shadow-sm shrink-0 mb-1 cursor-pointer"
             title="Send question (Enter)"
           >
             <Send className="w-5 h-5" />
@@ -829,17 +967,16 @@ Do not give formal legal or tax advice, but provide educational guidance based o
         </div>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs text-slate-500 mt-2 px-1">
           {activeSession ? (
-            <span className="flex items-center gap-1.5 text-indigo-700 font-medium">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-              Continuing saved session: <strong className="text-slate-800 font-semibold">{activeSession.name}</strong> • Follow-up answers are saved automatically.
+            <span className="text-indigo-700 font-medium">
+              Continuing saved session: <strong className="text-slate-800 font-semibold">{activeSession.name}</strong> · Follow-up answers and visuals are saved automatically.
             </span>
           ) : (
             <p className="text-xs text-slate-400">
-              AI Advisor provides educational guidance based on your uploaded financial data, not formal legal or tax advice.
+              AI Advisor provides educational guidance, interactive charts, and tables based on your uploaded financial data, not formal legal or tax advice.
             </p>
           )}
           <div className="flex items-center gap-3 self-end sm:self-auto text-[11px] text-slate-400">
-            <span>Shift + Enter for new line • Enter to send</span>
+            <span>Shift + Enter for new line · Enter to send</span>
             {activeSession && (
               <button 
                 onClick={startNewSession}
