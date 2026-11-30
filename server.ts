@@ -334,6 +334,17 @@ CRITICAL INSTRUCTIONS FOR YOUR RESPONSE:
     }
   });
 
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    });
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.join(__dirname, 'dist');
     app.use(express.static(distPath));

@@ -381,7 +381,8 @@ export default function Advisor() {
     setError(null);
 
     try {
-      const apiResponse = await fetch('/api/advisor/chat', {
+      const apiBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/$/, '');
+      const apiResponse = await fetch(`${apiBase}/api/advisor/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -391,7 +392,14 @@ export default function Advisor() {
         }),
       });
 
-      const payload = await apiResponse.json().catch(() => ({}));
+      const contentType = apiResponse.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'The AI Advisor backend service (/api/advisor/chat) is not running on this host. If deployed on Render, deploy as a Node Web Service (start command: npm start) with GEMINI_API_KEY configured rather than a Static Site.'
+        );
+      }
+
+      const payload = await apiResponse.json();
       if (!apiResponse.ok) {
         throw new Error(payload?.error || 'Failed to generate advisor response.');
       }
