@@ -14,6 +14,7 @@ import QA from './pages/QA';
 import Advisor from './pages/Advisor';
 import Settings from './pages/Settings';
 import AdminDashboard from './pages/AdminDashboard';
+import InactivityMonitor from './components/InactivityMonitor';
 
 export default function App() {
   return (
@@ -21,6 +22,7 @@ export default function App() {
       <SettingsProvider>
         <DataProvider>
           <Router>
+            <InactivityMonitor />
             <Routes>
               <Route path="/login" element={<Login />} />
               

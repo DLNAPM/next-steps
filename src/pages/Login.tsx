@@ -16,10 +16,11 @@ import {
   Sparkles,
   ArrowRight
 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import HelpModal from '../components/HelpModal';
 import PrivacyPolicyModal from '../components/PrivacyPolicyModal';
 import AppIcon from '../components/AppIcon';
+import { INACTIVITY_LOGOUT_STORAGE_KEY } from '../components/InactivityMonitor';
 
 export default function Login() {
   const { 
@@ -49,6 +50,18 @@ export default function Login() {
   const [resetEmail, setResetEmail] = useState('');
   const [resetLoading, setResetLoading] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [wasLoggedOutForInactivity, setWasLoggedOutForInactivity] = useState(false);
+
+  useEffect(() => {
+    try {
+      if (window.sessionStorage.getItem(INACTIVITY_LOGOUT_STORAGE_KEY) === 'true') {
+        setWasLoggedOutForInactivity(true);
+        window.sessionStorage.removeItem(INACTIVITY_LOGOUT_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }, []);
 
   if (user) {
     return <Navigate to="/" replace />;
@@ -127,6 +140,26 @@ export default function Login() {
                 Next Steps is a digital financial record vault. Catalog your assets, debts, and estate directives in one secure place, ensuring your loved ones have clarity when it matters most.
               </p>
             </div>
+
+            {/* Automatic Inactivity Log-Off Banner */}
+            {wasLoggedOutForInactivity && (
+              <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-3 text-amber-950 animate-in fade-in duration-200 shadow-xs">
+                <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div className="flex-1 text-sm space-y-1.5">
+                  <div className="font-semibold text-amber-900">Logged Off Due to Inactivity</div>
+                  <p className="text-amber-800 leading-relaxed">
+                    You were automatically logged off after a period of inactivity to protect your financial records. Any unsaved changes were discarded. Please sign in again to continue.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setWasLoggedOutForInactivity(false)}
+                    className="text-xs text-amber-800 hover:text-amber-950 font-medium underline cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Error / Android Notice Banner */}
             {authError && (
