@@ -12,6 +12,7 @@ import { db } from '../lib/firebase';
 import PremiumModal from '../components/PremiumModal';
 import AdvisorVisuals, { formatVisualValue } from '../components/AdvisorVisuals';
 import { AdvisorMessage, AdvisorVisualData } from '../types/advisor';
+import { generateAdvisorAnalysis } from '../lib/advisorAi';
 
 interface SavedSession {
   id: string;
@@ -381,28 +382,11 @@ export default function Advisor() {
     setError(null);
 
     try {
-      const apiBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/$/, '');
-      const apiResponse = await fetch(`${apiBase}/api/advisor/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: messages.map(m => ({ role: m.role, text: m.text })),
-          userMessage: textToSend,
-          records,
-        }),
+      const payload = await generateAdvisorAnalysis({
+        messages: messages.map(m => ({ role: m.role, text: m.text })),
+        userMessage: textToSend,
+        records,
       });
-
-      const contentType = apiResponse.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error(
-          'The AI Advisor backend service (/api/advisor/chat) is not running on this host. If deployed on Render, deploy as a Node Web Service (start command: npm start) with GEMINI_API_KEY configured rather than a Static Site.'
-        );
-      }
-
-      const payload = await apiResponse.json();
-      if (!apiResponse.ok) {
-        throw new Error(payload?.error || 'Failed to generate advisor response.');
-      }
 
       if (payload?.text) {
         const aiMessage: AdvisorMessage = {
